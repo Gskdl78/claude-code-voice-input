@@ -1,0 +1,10 @@
+{
+  "ssh_user": "your-username",
+  "ssh_host": "your-server-ip",
+  "ssh_port": 22,
+  "api_port": 5501,
+  "hotkey": "RCtrl",
+  "record_interval_sec": 2,
+  "sample_rate": 16000,
+  "max_record_sec": 120
+}

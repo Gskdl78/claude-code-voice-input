@@ -1,0 +1,6 @@
+config.json
+lib/
+*.log
+docs/
+.claude/
+CLAUDE.md

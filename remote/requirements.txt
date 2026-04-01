@@ -1,0 +1,7 @@
+fastapi
+uvicorn[standard]
+python-multipart
+soundfile
+numpy
+opencc-python-reimplemented
+funasr
