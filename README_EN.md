@@ -11,6 +11,7 @@ English | [繁體中文](README.md)
 - **Auto-paste**: Transcribed text is automatically pasted into Claude Code's input box — just press Enter to send
 - **Auto-start**: Launches automatically via Claude Code's SessionStart hook
 - **Flexible STT backend**: Works with any STT service that implements the API interface (SenseVoice, Whisper, etc.)
+- **Auto SSH tunnel management**: Automatically creates SSH tunnel on startup, health-checks every 60s, and reconnects on failure
 
 ## How It Works
 
@@ -31,7 +32,7 @@ Start recording ──────────────► Stop recording
                            (User presses Enter to send)
 ```
 
-Local Windows recording (NAudio) → SSH Tunnel → Remote STT API (SenseVoice) → Transcription → Clipboard + Auto-paste
+Local Windows recording (NAudio) → SSH Tunnel (auto-managed) → Remote STT API (SenseVoice) → Transcription → Clipboard + Auto-paste
 
 ## Quick Start
 
@@ -77,11 +78,19 @@ foreach ($pkg in $pkgs) {
 
 See [Setting Up Your Own STT Server](#setting-up-your-own-stt-server) below.
 
-### 4. Create SSH Tunnel
+### 4. Set Up SSH Key Authentication
+
+The tool automatically creates the SSH tunnel on startup, so password-less SSH login is required:
 
 ```bash
-ssh -f -N -L 5501:127.0.0.1:5501 your-user@your-server-ip
+# Generate SSH key (if you don't have one)
+ssh-keygen -t ed25519
+
+# Copy public key to server
+ssh-copy-id -p 22 your-user@your-server-ip
 ```
+
+> **Note**: You do NOT need to manually run `ssh -f -N -L ...` — the tool manages the SSH tunnel automatically.
 
 ### 5. Launch
 
@@ -184,13 +193,7 @@ bash start.sh   # Start in background
 bash stop.sh    # Stop
 ```
 
-5. Create SSH Tunnel from your local machine:
-
-```bash
-ssh -f -N -L 5501:127.0.0.1:5501 user@your-server-ip
-```
-
-6. Test:
+5. Test:
 
 ```bash
 curl http://localhost:5501/health
@@ -268,6 +271,19 @@ claude-code-voice-input/
 - Python 3.10+
 - NVIDIA GPU + CUDA (for SenseVoice / Whisper)
 - Or any STT service implementing the API interface
+
+## Auto SSH Tunnel Management
+
+The tool automatically manages the SSH tunnel — no manual setup needed:
+
+- **On startup**: Checks if `localhost:5501` is reachable; if not, creates an SSH tunnel
+- **Every 60 seconds**: Background health check; auto-reconnects if the tunnel is down
+- **On transcription failure**: Rebuilds the tunnel and retries once
+- **On exit**: Cleans up the SSH process
+
+The SSH connection uses `ServerAliveInterval=30` to send heartbeat packets and prevent idle disconnections.
+
+**Prerequisite**: SSH key authentication must be configured (see [Quick Start](#4-set-up-ssh-key-authentication)).
 
 ## Security
 

@@ -11,6 +11,7 @@
 - **自動貼上**：辨識完成後文字自動貼到 Claude Code 輸入框，按 Enter 即可送出
 - **自動啟動**：透過 SessionStart hook，開啟 Claude Code 時自動在背景執行
 - **遠端 / 本地 STT**：支援任何符合 API 介面的 STT 服務（SenseVoice、Whisper 等）
+- **SSH Tunnel 自動管理**：啟動時自動建立 SSH tunnel，每 60 秒健康檢查，斷線自動重連
 
 ## 運作原理
 
@@ -31,7 +32,7 @@
                            (使用者按 Enter 送出)
 ```
 
-本地 Windows 錄音（NAudio）→ SSH Tunnel → 遠端 STT API（SenseVoice）→ 辨識結果 → 剪貼簿 + 自動貼上
+本地 Windows 錄音（NAudio）→ SSH Tunnel（自動建立與維護）→ 遠端 STT API（SenseVoice）→ 辨識結果 → 剪貼簿 + 自動貼上
 
 ## 快速開始
 
@@ -80,11 +81,19 @@ foreach ($pkg in $pkgs) {
 
 參見下方「[自建 STT 伺服器](#自建-stt-伺服器)」章節。
 
-### 4. 建立 SSH Tunnel
+### 4. 設定 SSH 免密碼登入
+
+工具啟動時會自動建立 SSH tunnel，因此需要先設定 SSH key 免密碼登入：
 
 ```bash
-ssh -f -N -L 5501:127.0.0.1:5501 your-user@your-server-ip
+# 產生 SSH key（如果還沒有的話）
+ssh-keygen -t ed25519
+
+# 將公鑰複製到伺服器
+ssh-copy-id -p 22 your-user@your-server-ip
 ```
+
+> **注意**：不需要手動執行 `ssh -f -N -L ...`，工具會自動管理 SSH tunnel。
 
 ### 5. 啟動語音輸入
 
@@ -189,13 +198,7 @@ bash start.sh   # 背景啟動
 bash stop.sh    # 停止
 ```
 
-5. 在本地建立 SSH Tunnel：
-
-```bash
-ssh -f -N -L 5501:127.0.0.1:5501 user@your-server-ip
-```
-
-6. 測試：
+5. 測試：
 
 ```bash
 curl http://localhost:5501/health
@@ -273,6 +276,19 @@ claude-code-voice-input/
 - Python 3.10+
 - NVIDIA GPU + CUDA（SenseVoice / Whisper 需要）
 - 或任何符合 API 介面的 STT 服務
+
+## SSH Tunnel 自動管理
+
+工具會自動管理 SSH tunnel 連線，無需手動操作：
+
+- **啟動時**：自動偵測 `localhost:5501` 是否可連，若不通則建立 SSH tunnel
+- **每 60 秒**：背景健康檢查，斷線自動重連
+- **辨識失敗時**：自動重建 tunnel 並重試一次
+- **關閉時**：自動清理 SSH 程序
+
+SSH 連線使用 `ServerAliveInterval=30` 保持心跳，防止閒置斷線。
+
+**前提**：需先設定 SSH key 免密碼登入（見[快速開始](#4-設定-ssh-免密碼登入)）。
 
 ## 安全性
 
