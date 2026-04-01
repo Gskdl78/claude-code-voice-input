@@ -54,12 +54,15 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 // ─── 右 Ctrl 低階鍵盤攔截 ───
+// Hook callback 必須在幾毫秒內返回，否則 Windows 會移除 hook。
+// 因此 callback 只設 flag，不做任何耗時操作。
 public class VoiceKeyHook : IDisposable {
     private const int WH_KEYBOARD_LL = 13;
     private const int WM_KEYDOWN = 0x0100;
     private const int VK_RCONTROL = 0xA3;
 
-    public event EventHandler HotkeyPressed;
+    // 用 volatile flag 代替 event，避免在 callback 裡執行耗時操作
+    public volatile bool Triggered = false;
     private IntPtr hookId = IntPtr.Zero;
     private HookProc hookProcDelegate;
 
@@ -74,16 +77,24 @@ public class VoiceKeyHook : IDisposable {
         public uint vkCode; public uint scanCode; public uint flags; public uint time; public IntPtr dwExtraInfo;
     }
 
+    public bool IsInstalled { get { return hookId != IntPtr.Zero; } }
+
     public void Install() {
+        if (hookId != IntPtr.Zero) return;
         hookProcDelegate = HookCallback;
         hookId = SetWindowsHookEx(WH_KEYBOARD_LL, hookProcDelegate, IntPtr.Zero, 0);
+    }
+
+    public void Reinstall() {
+        if (hookId != IntPtr.Zero) { UnhookWindowsHookEx(hookId); hookId = IntPtr.Zero; }
+        Install();
     }
 
     private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam) {
         if (nCode >= 0 && (int)wParam == WM_KEYDOWN) {
             var kbd = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
             if (kbd.vkCode == VK_RCONTROL) {
-                if (HotkeyPressed != null) HotkeyPressed(this, EventArgs.Empty);
+                Triggered = true;  // 只設 flag，立即返回
                 return (IntPtr)1;
             }
         }
@@ -383,44 +394,57 @@ function Stop-VoiceRecording {
     Remove-Item $pcmFile -Force -ErrorAction SilentlyContinue
 }
 
-# ── 11. CapsLock Hook ──
-$capsHook = New-Object VoiceKeyHook
+# ── 11. Hook + 主計時器 ──
+$voiceHook = New-Object VoiceKeyHook
 $script:toggleBusy = $false
+$script:hookCheckCount = 0
 
-$capsHook.add_HotkeyPressed({
-    if ($script:toggleBusy) { return }
-    $script:toggleBusy = $true
-    try {
-        if ($script:recording) {
-            Stop-VoiceRecording
-        } else {
-            Start-VoiceRecording
+# 主計時器：每 50ms 檢查 hook flag + 每 60 秒重新安裝 hook 防止被 Windows 移除
+$mainTimer = New-Object System.Windows.Forms.Timer
+$mainTimer.Interval = 50
+$mainTimer.add_Tick({
+    # 檢查 hotkey flag
+    if ($voiceHook.Triggered) {
+        $voiceHook.Triggered = $false
+        if (-not $script:toggleBusy) {
+            $script:toggleBusy = $true
+            try {
+                if ($script:recording) {
+                    Stop-VoiceRecording
+                } else {
+                    Start-VoiceRecording
+                }
+            } finally {
+                $script:toggleBusy = $false
+            }
         }
-    } finally {
-        $script:toggleBusy = $false
     }
-})
 
-# ── 12. Stop signal 計時器 ──
-$stopTimer = New-Object System.Windows.Forms.Timer
-$stopTimer.Interval = 2000
-$stopTimer.add_Tick({
+    # 每 60 秒（1200 次 × 50ms）重新安裝 hook，防止被 Windows 移除
+    $script:hookCheckCount++
+    if ($script:hookCheckCount -ge 1200) {
+        $script:hookCheckCount = 0
+        if (-not $voiceHook.IsInstalled) {
+            $voiceHook.Reinstall()
+        }
+    }
+
+    # 檢查 stop signal
     if (Test-Path $stopFile) {
         Remove-Item $stopFile -Force -ErrorAction SilentlyContinue
         $overlay.HideOverlay()
         [System.Windows.Forms.Application]::Exit()
     }
 })
-$stopTimer.Start()
+$mainTimer.Start()
 
-# ── 13. 安裝 Hook 並啟動 ──
-# 在 Application.Run 之前就安裝 Hook（避免 Shown 事件不觸發）
-$capsHook.Install()
+# ── 12. 安裝 Hook 並啟動 ──
+$voiceHook.Install()
 Write-Host "語音輸入工具已啟動（按右 Ctrl 開始/停止錄音）" -ForegroundColor Green
 
 $form.add_FormClosing({
-    $capsHook.Dispose()
-    $stopTimer.Stop(); $stopTimer.Dispose()
+    $voiceHook.Dispose()
+    $mainTimer.Stop(); $mainTimer.Dispose()
     if ($script:recording) {
         "stop" | Set-Content $recorderStopFile -Force
         try { Stop-Process -Id $script:recorderPid -Force -ErrorAction SilentlyContinue } catch {}
