@@ -32,6 +32,57 @@ if (-not (Test-Path $tempDir)) { New-Item -ItemType Directory -Path $tempDir -Fo
 $stopFile = Join-Path $tempDir ".stop"
 if (Test-Path $stopFile) { Remove-Item $stopFile -Force -ErrorAction SilentlyContinue }
 
+# ── 3.5 SSH Tunnel 管理 ──
+$script:sshProcess = $null
+
+function Test-SshTunnel {
+    try {
+        $tcp = New-Object System.Net.Sockets.TcpClient
+        $tcp.Connect("127.0.0.1", $apiPort)
+        $tcp.Close()
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Start-SshTunnel {
+    # 如果已有本工具啟動的 SSH 程序，先清除
+    if ($script:sshProcess -and -not $script:sshProcess.HasExited) {
+        try { $script:sshProcess.Kill() } catch {}
+    }
+
+    $sshArgs = @(
+        "-o", "StrictHostKeyChecking=no",
+        "-o", "ServerAliveInterval=30",
+        "-o", "ServerAliveCountMax=3",
+        "-o", "ExitOnForwardFailure=yes",
+        "-N",
+        "-L", "${apiPort}:127.0.0.1:${apiPort}",
+        "-p", "$($config.ssh_port)",
+        "$($config.ssh_user)@$($config.ssh_host)"
+    )
+    $script:sshProcess = Start-Process ssh -ArgumentList $sshArgs -PassThru -WindowStyle Hidden
+
+    # 等待 tunnel 就緒
+    for ($i = 0; $i -lt 20; $i++) {
+        Start-Sleep -Milliseconds 500
+        if (Test-SshTunnel) { return $true }
+        if ($script:sshProcess.HasExited) { return $false }
+    }
+    return $false
+}
+
+function Ensure-SshTunnel {
+    if (Test-SshTunnel) { return $true }
+    return Start-SshTunnel
+}
+
+# 啟動時自動建立 SSH tunnel
+if (-not (Ensure-SshTunnel)) {
+    Write-Host "警告：SSH tunnel 建立失敗，語音辨識可能無法使用" -ForegroundColor Yellow
+}
+
 # ── 4. NAudio 載入 ──
 $libDir = Join-Path $scriptDir "lib"
 $coreDll = Join-Path $libDir "NAudio.Core.dll"
@@ -222,21 +273,26 @@ function ConvertTo-Wav {
 
 function Send-AudioForTranscription {
     param([byte[]]$WavBytes)
-    try {
-        $client = New-Object System.Net.Http.HttpClient
-        $client.Timeout = [TimeSpan]::FromSeconds(10)
-        $content = New-Object System.Net.Http.MultipartFormDataContent
-        $fileContent = New-Object System.Net.Http.ByteArrayContent(,$WavBytes)
-        $fileContent.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse("audio/wav")
-        $content.Add($fileContent, "file", "audio.wav")
-        $response = $client.PostAsync("http://localhost:$apiPort/transcribe", $content).Result
-        $json = $response.Content.ReadAsStringAsync().Result
-        $client.Dispose()
-        $result = ConvertFrom-Json $json
-        return $result.text
-    } catch {
-        return $null
+    # 嘗試兩次：第一次失敗時重建 SSH tunnel 再試
+    for ($attempt = 0; $attempt -lt 2; $attempt++) {
+        try {
+            $client = New-Object System.Net.Http.HttpClient
+            $client.Timeout = [TimeSpan]::FromSeconds(10)
+            $content = New-Object System.Net.Http.MultipartFormDataContent
+            $fileContent = New-Object System.Net.Http.ByteArrayContent(,$WavBytes)
+            $fileContent.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse("audio/wav")
+            $content.Add($fileContent, "file", "audio.wav")
+            $response = $client.PostAsync("http://localhost:$apiPort/transcribe", $content).Result
+            $json = $response.Content.ReadAsStringAsync().Result
+            $client.Dispose()
+            $result = ConvertFrom-Json $json
+            return $result.text
+        } catch {
+            $client.Dispose()
+            if ($attempt -eq 0) { Ensure-SshTunnel | Out-Null }
+        }
     }
+    return $null
 }
 
 function Paste-Text {
@@ -420,12 +476,16 @@ $mainTimer.add_Tick({
         }
     }
 
-    # 每 60 秒（1200 次 × 50ms）重新安裝 hook，防止被 Windows 移除
+    # 每 60 秒（1200 次 × 50ms）重新安裝 hook + 檢查 SSH tunnel
     $script:hookCheckCount++
     if ($script:hookCheckCount -ge 1200) {
         $script:hookCheckCount = 0
         if (-not $voiceHook.IsInstalled) {
             $voiceHook.Reinstall()
+        }
+        # 背景檢查 SSH tunnel，斷了就自動重連
+        if (-not (Test-SshTunnel)) {
+            Ensure-SshTunnel | Out-Null
         }
     }
 
@@ -445,6 +505,10 @@ Write-Host "語音輸入工具已啟動（按右 Ctrl 開始/停止錄音）" -F
 $form.add_FormClosing({
     $voiceHook.Dispose()
     $mainTimer.Stop(); $mainTimer.Dispose()
+    # 關閉 SSH tunnel 程序
+    if ($script:sshProcess -and -not $script:sshProcess.HasExited) {
+        try { $script:sshProcess.Kill() } catch {}
+    }
     if ($script:recording) {
         "stop" | Set-Content $recorderStopFile -Force
         try { Stop-Process -Id $script:recorderPid -Force -ErrorAction SilentlyContinue } catch {}
