@@ -1,5 +1,7 @@
 # Claude Code Voice Input (Windows)
 
+[English](README_EN.md) | 繁體中文
+
 > 在 Claude Code CLI 中用語音輸入指令。按下快捷鍵開始錄音，鬆開後自動辨識，文字直接貼到輸入框。
 
 ## 功能特色
